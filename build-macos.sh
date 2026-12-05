@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds dist/NoBSPhotos.app (universal if both targets are installed) and
+# Builds dist/NoBSPhotos.app (Apple silicon; ONNX Runtime ships no Intel macOS build) and
 # dist/NoBSPhotos-<version>-macos.zip. Run on a Mac: ./build-macos.sh
 # Needs Rust (https://rustup.rs) and the Xcode command line tools (xcode-select --install).
 #
@@ -16,11 +16,8 @@ export MACOSX_DEPLOYMENT_TARGET=13.4
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 
-targets=""
-for t in aarch64-apple-darwin x86_64-apple-darwin; do
-  if rustup target list --installed | grep -q "$t"; then targets="$targets $t"; fi
-done
-[ -n "$targets" ] || targets="$(rustc -vV | sed -n 's/host: //p')"
+targets="aarch64-apple-darwin"
+rustup target add $targets >/dev/null 2>&1 || true
 
 bins=""
 for t in $targets; do

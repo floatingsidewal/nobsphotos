@@ -63,7 +63,7 @@ following, all for your user only:
 
 **Unregister** removes all of it.
 
-**macOS** (13.4 Ventura or later, Apple silicon and Intel)
+**macOS** (13.4 Ventura or later, Apple silicon)
 ```
 brew install --cask floatingsidewal/tap/nobsphotos
 ```
@@ -106,6 +106,7 @@ draw, crop, info or bg.
   Image Extensions, AV1 Video Extension and Raw Image Extension from the Store.
 - Animated GIF/WEBP open as their first frame.
 - The Windows exe is not code-signed yet.
+- No Intel Mac build: ONNX Runtime, used for background removal, publishes none.
 
 ## Licence
 

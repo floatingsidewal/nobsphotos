@@ -1,7 +1,7 @@
 # Releasing NoBSPhotos
 
 Releases are built in GitHub Actions ([release.yml](.github/workflows/release.yml)):
-Windows `nbp-<version>-windows-x64.exe` and a universal macOS
+Windows `nbp-<version>-windows-x64.exe` and an Apple silicon macOS
 `NoBSPhotos-<version>-macos.zip` (signed with Developer ID and notarized), plus
 `SHA256SUMS.txt`. [ci.yml](.github/workflows/ci.yml) builds every push to `main`
 on both systems.
