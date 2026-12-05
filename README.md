@@ -70,6 +70,9 @@ not live yet; until it is, download from
 for Windows on ARM (Snapdragon and other ARM laptops). Run it from anywhere.
 A direct download isn't code-signed yet, so the first time, SmartScreen asks;
 click **More info > Run anyway**. winget installs don't get that prompt.
+A downloaded exe also needs the Microsoft Visual C++ 2015–2022 Redistributable
+(most PCs already have it; if `nbp` reports a missing `VCRUNTIME140.dll`, install
+it from Microsoft). winget installs it for you.
 
 To make it your photo app, open **••• > Register locally**. This does the
 following, all for your user only:
@@ -132,7 +135,8 @@ draw, crop, info or bg.
 - HEIC/AVIF/RAW reading depends on the OS codecs. On Windows that means the HEIF
   Image Extensions, AV1 Video Extension and Raw Image Extension from the Store.
 - Animated GIF/WEBP open as their first frame.
-- The Windows exe is not code-signed yet.
+- The Windows exe is not code-signed yet, and it needs the Visual C++
+  Redistributable (ONNX Runtime links against the shared C++ runtime).
 - No Intel Mac build: ONNX Runtime, used for background removal, publishes none.
 
 ## Licence
