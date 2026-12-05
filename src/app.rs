@@ -24,7 +24,10 @@ const SURF2: Color32 = Color32::from_rgb(43, 46, 57);
 const LINE: Color32 = Color32::from_rgb(46, 49, 60);
 const TEXT: Color32 = Color32::from_rgb(234, 235, 241);
 const DIM: Color32 = Color32::from_rgb(146, 150, 165);
-const ACCENT: Color32 = Color32::from_rgb(139, 124, 255);
+// No BS Photos cyan (assets/brand/BRAND.md); text on it is ink, for contrast.
+const ACCENT: Color32 = Color32::from_rgb(34, 195, 230);
+const ACCENT_HOVER: Color32 = Color32::from_rgb(98, 212, 237);
+const ON_ACCENT: Color32 = Color32::from_rgb(17, 20, 28);
 const ACCENT2: Color32 = Color32::from_rgb(72, 210, 190);
 const DANGER: Color32 = Color32::from_rgb(255, 110, 110);
 
@@ -311,6 +314,7 @@ fn setup_style(ctx: &egui::Context) {
     v.widgets.active.corner_radius = r;
     v.widgets.active.bg_fill = ACCENT;
     v.widgets.active.weak_bg_fill = ACCENT;
+    v.widgets.active.fg_stroke = Stroke::new(1.5, ON_ACCENT);
     v.widgets.open.corner_radius = r;
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|s| {
@@ -450,16 +454,16 @@ fn fmt_chip(ui: &mut egui::Ui, label: &str, enabled: bool) -> Response {
 }
 
 fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> Response {
-    let galley = ui.painter().layout_no_wrap(label.to_string(), bold(13.5), Color32::WHITE);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), bold(13.5), ON_ACCENT);
     let size = vec2(galley.size().x + 28.0, 34.0);
     let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
-    let base = if !enabled { SURF } else if resp.hovered() { Color32::from_rgb(156, 143, 255) } else { ACCENT };
+    let base = if !enabled { SURF } else if resp.hovered() { ACCENT_HOVER } else { ACCENT };
     p.rect_filled(rect, CornerRadius::same(9), base);
     p.galley_with_override_text_color(
         rect.center() - galley.size() / 2.0,
         galley,
-        if enabled { Color32::WHITE } else { DIM },
+        if enabled { ON_ACCENT } else { DIM },
     );
     resp
 }
@@ -531,7 +535,7 @@ impl App {
                 mipmap_mode: None,
             },
         );
-        let logo = ctx.load_texture("logo", color_img(&appicon::render(128)), TextureOptions::LINEAR);
+        let logo = ctx.load_texture("logo", color_img(&appicon::render(256)), TextureOptions::LINEAR);
         let fonts = edit::system_fonts();
         let (tx, rx) = mpsc::channel();
         let mut app = App {
@@ -1534,7 +1538,7 @@ impl App {
                 }
             }
             ui.separator();
-            if ui.button("Keyboard shortcuts   F1").clicked() {
+            if ui.button("About and shortcuts   F1").clicked() {
                 ui.close();
                 self.show_help = true;
             }
@@ -2123,7 +2127,7 @@ impl App {
             vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()]
         };
         painter.extend(Shape::dashed_line(&pts, Stroke::new(1.2, LINE), 7.0, 6.0));
-        let logo = Rect::from_center_size(card.center_top() + vec2(0.0, 66.0), vec2(64.0, 64.0));
+        let logo = Rect::from_center_size(card.center_top() + vec2(0.0, 64.0), vec2(76.0, 76.0));
         painter.image(self.logo.id(), logo, UV, Color32::WHITE);
         painter.text(card.center_top() + vec2(0.0, 128.0), Align2::CENTER_CENTER, "Drop photos here", bold(22.0), TEXT);
         painter.text(
@@ -2135,7 +2139,7 @@ impl App {
         );
         let b1 = Rect::from_center_size(card.center_top() + vec2(-82.0, 206.0), vec2(150.0, 38.0));
         let b2 = Rect::from_center_size(card.center_top() + vec2(82.0, 206.0), vec2(150.0, 38.0));
-        let r1 = ui.put(b1, egui::Button::new(RichText::new("Open image").font(bold(14.0)).color(Color32::WHITE)).fill(ACCENT).corner_radius(10));
+        let r1 = ui.put(b1, egui::Button::new(RichText::new("Open image").font(bold(14.0)).color(ON_ACCENT)).fill(ACCENT).corner_radius(10));
         let r2 = ui.put(b2, egui::Button::new(RichText::new("Convert a folder").font(bold(14.0))).corner_radius(10));
         painter.text(
             card.center_bottom() - vec2(0.0, 44.0),
@@ -2529,12 +2533,27 @@ impl App {
 
     fn help_ui(&mut self) {
         let mut open = self.show_help;
-        egui::Window::new(RichText::new("Keyboard shortcuts").font(bold(16.0)))
+        egui::Window::new(RichText::new("NoBSPhotos").font(bold(16.0)))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(&self.ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+                    ui.painter().image(self.logo.id(), r, UV, Color32::WHITE);
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(format!("NoBSPhotos {}", env!("CARGO_PKG_VERSION"))).font(bold(15.0)).color(TEXT));
+                        ui.label(RichText::new("View, edit, convert. One click, no questions.").color(DIM));
+                        ui.label(RichText::new("Part of the No BS family").font(FontId::proportional(12.0)).color(DIM));
+                    });
+                });
+                ui.add_space(8.0);
+                ui.separator();
+                ui.label(RichText::new("KEYBOARD SHORTCUTS").font(bold(11.0)).color(DIM));
+                ui.add_space(2.0);
                 egui::Grid::new("keys").num_columns(2).spacing(vec2(28.0, 6.0)).show(ui, |ui| {
                     for (k, v) in [
                         ("← / →", "Previous / next photo in the folder"),

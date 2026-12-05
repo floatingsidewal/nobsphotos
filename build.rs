@@ -1,6 +1,6 @@
 // Embeds the app icon and version info into nbp.exe on Windows.
 fn main() {
-    println!("cargo:rerun-if-changed=assets/nbp.ico");
+    println!("cargo:rerun-if-changed=assets/brand/nobs-photos-mark.ico");
     // ONNX Runtime's macOS library calls `@available`, which needs clang's
     // runtime (___isPlatformVersionAtLeast); rustc links with -nodefaultlibs.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
@@ -19,9 +19,9 @@ fn main() {
     }
     #[cfg(windows)]
     {
-        if std::path::Path::new("assets/nbp.ico").exists() {
+        if std::path::Path::new("assets/brand/nobs-photos-mark.ico").exists() {
             let mut res = winresource::WindowsResource::new();
-            res.set_icon("assets/nbp.ico");
+            res.set_icon("assets/brand/nobs-photos-mark.ico");
             res.set("ProductName", "NoBSPhotos");
             res.set("FileDescription", "NoBSPhotos");
             if let Err(e) = res.compile() {

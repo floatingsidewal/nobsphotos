@@ -1,7 +1,26 @@
+![NoBSPhotos](assets/brand/nobs-photos-banner.png)
+
 # NoBSPhotos (`nbp`)
 
 A fast photo viewer, editor and converter that does what you click and never asks
 "are you sure?". It is one self-contained binary.
+
+Part of the **No BS** family of small apps that do what you click, with
+NoBSVideo (`nbv`) and NoBSSounds (`nbs`).
+
+## Screenshots
+
+![Viewer with filmstrip and the one-click export bar](docs/screenshots/viewer.png)
+*Viewer: filmstrip on the bottom, one-click export bar below it.*
+
+| | |
+|---|---|
+| ![Text annotation](docs/screenshots/annotate.png) | ![Drawing an arrow and a circle](docs/screenshots/draw.png) |
+| *Text, with outline, shadow and label styles* | *Pen, highlighter, line, arrow, box and circle* |
+| ![Background removed in one click](docs/screenshots/background.png) | ![Batch convert](docs/screenshots/batch.png) |
+| *Background removed in one click* | *Batch: pick a format, every file converts* |
+
+<sub>Photos: NASA (Apollo 8, Apollo 11, Apollo 17, ISS Expedition 43), public domain.</sub>
 
 ## What it does
 
