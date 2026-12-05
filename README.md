@@ -63,7 +63,7 @@ Metadata (EXIF) is not copied to exports, and orientation is baked into the pixe
 ```
 winget install floatingsidewal.NoBSPhotos
 ```
-This puts `nbp` on your PATH. You can also download `nbp-<version>-windows-x64.exe`
+This puts `nbp` on your PATH. (The winget package is in review; until it is listed, use the download.) You can also download `nbp-<version>-windows-x64.exe`
 from [Releases](https://github.com/floatingsidewal/nobsphotos/releases) and run it
 from anywhere. A direct download isn't code-signed yet, so the first time,
 SmartScreen asks; click **More info > Run anyway**. winget installs don't get that
@@ -83,13 +83,19 @@ following, all for your user only:
 **Unregister** removes all of it.
 
 **macOS** (13.4 Ventura or later, Apple silicon)
+
+The current release is not signed yet. Download
+`NoBSPhotos-<version>-macos-unsigned.zip` from Releases, unzip it, and move
+NoBSPhotos to Applications. The first time you open it, macOS blocks it: go to
+**System Settings > Privacy & Security** and click **Open Anyway**. Then choose
+**••• > Register locally** to make it the default for common image types.
+
+Once releases are signed and notarized, this will be:
 ```
 brew install --cask floatingsidewal/tap/nobsphotos
 ```
-Or download `NoBSPhotos-<version>-macos.zip` from Releases and drag the app to
-Applications. The app is signed and notarized. Then choose **••• > Register
-locally** to make it the default for common image types. The cask also puts
-`nbp` on your PATH.
+The cask also puts `nbp` on your PATH.
+
 ## Command line
 
 ```
