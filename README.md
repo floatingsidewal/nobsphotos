@@ -63,11 +63,13 @@ Metadata (EXIF) is not copied to exports, and orientation is baked into the pixe
 ```
 winget install floatingsidewal.NoBSPhotos
 ```
-This puts `nbp` on your PATH. (The winget package is in review; until it is listed, use the download.) You can also download `nbp-<version>-windows-x64.exe`
-from [Releases](https://github.com/floatingsidewal/nobsphotos/releases) and run it
-from anywhere. A direct download isn't code-signed yet, so the first time,
-SmartScreen asks; click **More info > Run anyway**. winget installs don't get that
-prompt.
+This puts `nbp` on your PATH, on x64 and ARM64 PCs alike. The winget listing is
+not live yet; until it is, download from
+[Releases](https://github.com/floatingsidewal/nobsphotos/releases):
+`nbp-<version>-windows-x64.exe` for most PCs, or `nbp-<version>-windows-arm64.exe`
+for Windows on ARM (Snapdragon and other ARM laptops). Run it from anywhere.
+A direct download isn't code-signed yet, so the first time, SmartScreen asks;
+click **More info > Run anyway**. winget installs don't get that prompt.
 
 To make it your photo app, open **••• > Register locally**. This does the
 following, all for your user only:
@@ -116,7 +118,7 @@ to `nbp.exe`. Inference uses ONNX Runtime, which is linked into the binary.
 ## Build
 
 - Windows: needs Rust (MSVC toolchain) and the VS 2022 Build Tools (C++).
-  Run `pwsh ./build.ps1`; the output is `dist\nbp.exe`.
+  Run `pwsh ./build.ps1`; the output is `dist\nbp.exe`. `pwsh ./build.ps1 -Arch arm64` cross-builds for Windows on ARM (needs the VS "MSVC ARM64 build tools").
 - macOS: needs Rust and the Xcode command line tools. Run `./build-macos.sh`.
 
 Releases are built, signed and published by GitHub Actions; see

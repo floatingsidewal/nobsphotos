@@ -43,18 +43,44 @@ jobs:
 
   windows:
     needs: version
-    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm # native ARM64; ONNX Runtime ships a Windows ARM64 build
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.arch }}
       - run: pwsh ./build.ps1
       - shell: pwsh
-        run: Copy-Item dist/nbp.exe "dist/nbp-${{ needs.version.outputs.version }}-windows-x64.exe"
+        run: Copy-Item dist/nbp.exe "dist/nbp-${{ needs.version.outputs.version }}-windows-${{ matrix.arch }}.exe"
+      - name: Smoke test (convert and remove a background)
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "dist/nbp-${{ needs.version.outputs.version }}-windows-${{ matrix.arch }}.exe").Path
+          $t = Join-Path $env:RUNNER_TEMP smoke
+          New-Item -ItemType Directory -Force $t | Out-Null
+          function Invoke-Nbp([string[]]$a) {
+            $p = Start-Process $exe -ArgumentList $a -Wait -NoNewWindow -PassThru
+            if ($p.ExitCode -ne 0) { throw "nbp $a exited $($p.ExitCode)" }
+          }
+          Invoke-Nbp '--write-icon', "`"$t\icon.png`""
+          Invoke-Nbp '--convert', 'jpg', "`"$t\icon.png`""
+          Invoke-Nbp '--remove-bg', "`"$t\icon.png`""
+          Get-ChildItem $t | Format-Table Name, Length
+          foreach ($f in 'icon.jpg', 'icon (no background).png') {
+            if (-not (Test-Path (Join-Path $t $f))) { throw "missing $f" }
+          }
       - uses: actions/upload-artifact@v4
         with:
-          name: windows
-          path: dist/nbp-*-windows-x64.exe
+          name: windows-${{ matrix.arch }}
+          path: dist/nbp-*-windows-${{ matrix.arch }}.exe
 
   macos:
     needs: version
@@ -148,7 +174,7 @@ jobs:
         with:
           identifier: floatingsidewal.NoBSPhotos
           version: ${{ needs.version.outputs.version }}
-          installers-regex: 'windows-x64\.exe$'
+          installers-regex: 'windows-(x64|arm64)\.exe$'
           token: ${{ secrets.WINGET_TOKEN }}
       - if: env.WINGET_TOKEN == ''
         run: echo "WINGET_TOKEN is not set; submit the winget update by hand (RELEASING.md)."
