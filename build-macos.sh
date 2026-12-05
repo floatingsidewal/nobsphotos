@@ -11,6 +11,9 @@
 set -eu
 cd "$(dirname "$0")"
 
+# ONNX Runtime's prebuilt library needs macOS 13.4 or later.
+export MACOSX_DEPLOYMENT_TARGET=13.4
+
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 
 targets=""

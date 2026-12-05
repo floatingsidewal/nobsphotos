@@ -63,7 +63,7 @@ following, all for your user only:
 
 **Unregister** removes all of it.
 
-**macOS** (11 or later, Apple silicon and Intel)
+**macOS** (13.4 Ventura or later, Apple silicon and Intel)
 ```
 brew install --cask floatingsidewal/tap/nobsphotos
 ```
