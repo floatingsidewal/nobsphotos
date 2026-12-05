@@ -1,6 +1,9 @@
 [package]
 name = "nobsphotos"
 version = "0.1.0"
+description = "Photo viewer, editor and one-click converter"
+license = "MIT"
+repository = "https://github.com/floatingsidewal/nobsphotos"
 edition = "2024"
 
 [dependencies]
@@ -19,6 +22,9 @@ webp = "0.3.1"
 [target."cfg(windows)".dependencies]
 windows = { version = "0.62.2", features = ["Win32_Graphics_Imaging", "Win32_System_Com", "Win32_Foundation", "Win32_UI_Shell", "Win32_System_Console"] }
 winreg = "0.56.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
 
 [[bin]]
 name = "nbp"

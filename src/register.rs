@@ -40,7 +40,10 @@ mod win {
         let src = std::env::current_exe()?;
         let dir = install_dir()?;
         std::fs::create_dir_all(&dir)?;
-        let exe = dir.join("nbp.exe");
+        // A copy installed by winget is registered where it is, so winget upgrade
+        // updates the registered app. Anything else (a download) is copied in.
+        let managed = src.to_string_lossy().to_lowercase().contains("\\winget\\");
+        let exe = if managed { src.clone() } else { dir.join("nbp.exe") };
         let same = std::fs::canonicalize(&src).ok() == std::fs::canonicalize(&exe).ok();
         if !same {
             if exe.exists() {
@@ -166,7 +169,7 @@ mod mac {
     use super::*;
     use anyhow::{bail, Context};
     use std::ffi::{c_char, c_void, CString};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
 
     const BUNDLE_ID: &str = "app.nobsphotos.viewer";
@@ -218,9 +221,12 @@ mod mac {
         let src = bundle()?;
         let home = PathBuf::from(std::env::var("HOME")?);
         let apps = home.join("Applications");
-        std::fs::create_dir_all(&apps)?;
-        let dest = apps.join("NoBSPhotos.app");
+        // Already in an Applications folder (Homebrew, or dragged there): register
+        // it where it is. Otherwise copy it to ~/Applications first.
+        let installed = src.parent().map(|p| p == Path::new("/Applications") || p == apps).unwrap_or(false);
+        let dest = if installed { src.clone() } else { apps.join("NoBSPhotos.app") };
         if src != dest {
+            std::fs::create_dir_all(&apps)?;
             if dest.exists() {
                 std::fs::remove_dir_all(&dest)?;
             }
@@ -244,7 +250,8 @@ mod mac {
     }
 
     pub fn unregister() -> Result<String> {
-        let dest = PathBuf::from(std::env::var("HOME")?).join("Applications/NoBSPhotos.app");
+        let copy = PathBuf::from(std::env::var("HOME")?).join("Applications/NoBSPhotos.app");
+        let dest = if copy.exists() { copy } else { bundle()? };
         let _ = Command::new(lsregister()).arg("-u").arg(&dest).status();
         Ok("NoBSPhotos is unregistered. Pick another default with Finder > Get Info > Open with.".into())
     }

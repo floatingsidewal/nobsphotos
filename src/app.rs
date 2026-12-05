@@ -517,6 +517,8 @@ fn slider(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInc
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, paths: Vec<PathBuf>) -> Self {
         let ctx = cc.egui_ctx.clone();
+        #[cfg(target_os = "macos")]
+        crate::macopen::set_context(&ctx);
         setup_style(&ctx);
         let (c1, c2) = (Color32::from_gray(52), Color32::from_gray(38));
         let checker = ctx.load_texture(
@@ -1227,7 +1229,10 @@ impl App {
     // ------------------------------------------------------------ input
 
     fn handle_drops(&mut self) {
-        let dropped: Vec<PathBuf> = self.ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        #[allow(unused_mut)]
+        let mut dropped: Vec<PathBuf> = self.ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        #[cfg(target_os = "macos")]
+        dropped.extend(crate::macopen::take()); // Finder double-click / Open With
         if !dropped.is_empty() {
             if dropped.len() == 1 && dropped[0].is_file() {
                 self.batch = None;

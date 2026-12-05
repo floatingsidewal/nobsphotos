@@ -40,11 +40,22 @@ Metadata (EXIF) is not copied to exports, and orientation is baked into the pixe
 
 ## Install
 
-**Windows**: run `nbp.exe` from anywhere. To make it your photo app, open
-**••• > Register locally**. This does the following, all for your user only:
+**Windows**
+```
+winget install floatingsidewal.NoBSPhotos
+```
+This puts `nbp` on your PATH. You can also download `nbp-<version>-windows-x64.exe`
+from [Releases](https://github.com/floatingsidewal/nobsphotos/releases) and run it
+from anywhere. A direct download isn't code-signed yet, so the first time,
+SmartScreen asks; click **More info > Run anyway**. winget installs don't get that
+prompt.
 
-- copies `nbp.exe` to `%LOCALAPPDATA%\Programs\NoBSPhotos\`;
-- adds NoBSPhotos to *Open with* and to Default Apps;
+To make it your photo app, open **••• > Register locally**. This does the
+following, all for your user only:
+
+- adds NoBSPhotos to *Open with* and to Default Apps. A downloaded copy is first
+  copied to `%LOCALAPPDATA%\Programs\NoBSPhotos\`; a winget copy is registered
+  where it is, so `winget upgrade` keeps it current;
 - adds a **Convert with NoBSPhotos** submenu to Explorer for image files and
   folders (on Windows 11 it is under *Show more options*);
 - opens Settings so you can click *Set default*. Windows does not let apps set
@@ -52,10 +63,14 @@ Metadata (EXIF) is not copied to exports, and orientation is baked into the pixe
 
 **Unregister** removes all of it.
 
-**macOS**: on a Mac, run `./build-macos.sh`, open `dist/NoBSPhotos.app`, then
-choose **••• > Register locally**. This copies the app to `~/Applications` and
-makes it the default for common image types.
-
+**macOS** (11 or later, Apple silicon and Intel)
+```
+brew install --cask floatingsidewal/tap/nobsphotos
+```
+Or download `NoBSPhotos-<version>-macos.zip` from Releases and drag the app to
+Applications. The app is signed and notarized. Then choose **••• > Register
+locally** to make it the default for common image types. The cask also puts
+`nbp` on your PATH.
 ## Command line
 
 ```
@@ -79,16 +94,19 @@ to `nbp.exe`. Inference uses ONNX Runtime, which is linked into the binary.
   Run `pwsh ./build.ps1`; the output is `dist\nbp.exe`.
 - macOS: needs Rust and the Xcode command line tools. Run `./build-macos.sh`.
 
+Releases are built, signed and published by GitHub Actions; see
+[RELEASING.md](RELEASING.md).
 For UI tests, setting `NBP_SNAPSHOT=out.png` makes the app capture its own
 window and quit. `NBP_SNAPSHOT_SETUP` picks the state to capture: adjust, text,
 draw, crop, info or bg.
 
 ## Known gaps
 
-- macOS: double-clicking a file in Finder starts the app but does not open the
-  file yet, because eframe doesn't forward the "open document" event. Opening
-  from inside the app, dragging a file onto the window, and `open -a` with
-  arguments do work. The macOS build has not been run yet.
 - HEIC/AVIF/RAW reading depends on the OS codecs. On Windows that means the HEIF
   Image Extensions, AV1 Video Extension and Raw Image Extension from the Store.
 - Animated GIF/WEBP open as their first frame.
+- The Windows exe is not code-signed yet.
+
+## Licence
+
+MIT. The background-removal model (ISNet) is Apache-2.0.

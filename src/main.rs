@@ -8,6 +8,8 @@ mod bg;
 mod edit;
 mod formats;
 mod icons;
+#[cfg(target_os = "macos")]
+mod macopen;
 mod register;
 #[cfg(windows)]
 mod wic;
@@ -22,6 +24,8 @@ fn main() {
             std::process::exit(batch::cli(&args));
         }
     }
+    #[cfg(target_os = "macos")]
+    macopen::install();
     let paths: Vec<PathBuf> = args.iter().map(PathBuf::from).collect();
     if let Err(e) = app::run(paths) {
         eprintln!("{e}");
