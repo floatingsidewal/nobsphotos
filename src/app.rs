@@ -169,6 +169,8 @@ struct BatchState {
 enum Msg {
     Loaded(PathBuf, Result<RgbaImage, String>, u64),
     Thumb(PathBuf, Option<ColorImage>),
+    /// The thumbnail scrolled out of view before its turn came; ask again if it comes back.
+    ThumbSkipped(PathBuf),
     BgDone(PathBuf, Result<RgbaImage, String>),
     Saved(PathBuf, Result<PathBuf, String>, bool),
 }
@@ -236,6 +238,15 @@ pub struct App {
 
     thumbs: HashMap<PathBuf, TextureHandle>,
     thumb_req: HashSet<PathBuf>,
+    /// Thumbnails get their own small pool: on the shared rayon pool a folder
+    /// of slow-to-decode files (HEIC, RAW) queues ahead of the UI thread's own
+    /// parallel work and freezes the window until every thumbnail is done.
+    thumb_pool: rayon::ThreadPool,
+    /// Paths on screen that still lack a thumbnail; a queued job whose path
+    /// has left this set is skipped instead of decoded.
+    thumb_want: Arc<Mutex<HashSet<PathBuf>>>,
+    /// What the current frame added to `thumb_want` (the rest is dropped next frame).
+    thumb_seen: HashSet<PathBuf>,
     strip_scroll: bool,
     batch: Option<BatchState>,
     bg_busy: Option<PathBuf>,
@@ -645,6 +656,13 @@ impl App {
             textbox: None,
             thumbs: HashMap::new(),
             thumb_req: HashSet::new(),
+            thumb_pool: rayon::ThreadPoolBuilder::new()
+                .num_threads((thread::available_parallelism().map(|n| n.get()).unwrap_or(4) / 2).clamp(1, 6))
+                .thread_name(|i| format!("thumb-{i}"))
+                .build()
+                .expect("thumbnail threads"),
+            thumb_want: Arc::new(Mutex::new(HashSet::new())),
+            thumb_seen: HashSet::new(),
             strip_scroll: true,
             batch: None,
             bg_busy: None,
@@ -802,7 +820,13 @@ impl App {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         let p = p.to_path_buf();
-        rayon::spawn(move || {
+        let want = self.thumb_want.clone();
+        self.thumb_pool.spawn(move || {
+            if !want.lock().unwrap().contains(&p) {
+                let _ = tx.send(Msg::ThumbSkipped(p));
+                ctx.request_repaint();
+                return;
+            }
             let ci = formats::load(&p).ok().map(|img| color_img(&edit::fit_within(&img, 240)));
             let _ = tx.send(Msg::Thumb(p, ci));
             ctx.request_repaint();
@@ -829,6 +853,9 @@ impl App {
                         }
                         Err(_) => {}
                     }
+                }
+                Msg::ThumbSkipped(p) => {
+                    self.thumb_req.remove(&p);
                 }
                 Msg::Thumb(p, ci) => {
                     if let Some(ci) = ci {
@@ -1750,6 +1777,8 @@ impl App {
                 });
             });
         }
+        self.thumb_want.lock().unwrap().extend(want.iter().cloned());
+        self.thumb_seen.extend(want.iter().cloned());
         for p in want {
             self.request_thumb(&p);
         }
@@ -2533,6 +2562,8 @@ impl App {
                 });
             });
         }
+        self.thumb_want.lock().unwrap().extend(want.iter().cloned());
+        self.thumb_seen.extend(want.iter().cloned());
         for p in want {
             self.request_thumb(&p);
         }
@@ -2739,6 +2770,8 @@ impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
         let _ = ctx;
+        let seen = std::mem::take(&mut self.thumb_seen);
+        self.thumb_want.lock().unwrap().retain(|p| seen.contains(p));
         self.poll();
         self.handle_drops();
         self.shortcuts();
