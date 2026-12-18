@@ -20,7 +20,8 @@ trash = "5.4.0"
 webp = "0.3.1"
 
 [target."cfg(windows)".dependencies]
-windows = { version = "0.62.2", features = ["Win32_Graphics_Imaging", "Win32_System_Com", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Console"] }
+windows = { version = "0.62.2", features = ["Win32_Graphics_Dwm", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Console"] }
+raw-window-handle = "0.6"
 winreg = "0.56.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]

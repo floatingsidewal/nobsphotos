@@ -583,6 +583,7 @@ fn slider(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInc
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, paths: Vec<PathBuf>) -> Self {
         let ctx = cc.egui_ctx.clone();
+        crate::titlebar::dark(cc);
         #[cfg(target_os = "macos")]
         crate::macopen::set_context(&ctx);
         setup_style(&ctx);

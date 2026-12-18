@@ -11,6 +11,7 @@ mod icons;
 #[cfg(target_os = "macos")]
 mod macopen;
 mod register;
+mod titlebar;
 #[cfg(windows)]
 mod wic;
 
