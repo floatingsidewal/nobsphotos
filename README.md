@@ -80,6 +80,9 @@ will never ask you to.
   with TGA, QOI and PPM under **More**. It lands next to the original.
 - **An export never replaces a file.** If the name is taken, you get
   `photo (1).png`.
+- **Your location stays with you.** Copies carry the picture only. If you want the
+  date, camera, location and colour profile in them too, tick **Preserve metadata** in
+  the **•••** menu.
 - **Do a pile at once.** Drop in several files or a folder, pick the ones you want
   and click a format. Removing backgrounds works on a whole pile too.
 - **Right in Explorer**, if you want it: register the app and image files and folders
@@ -227,6 +230,7 @@ You need Apple silicon and macOS 13.4 or later.
 | Ctrl+Z | Undo |
 | Ctrl+Y, Ctrl+Shift+Z | Redo |
 | Ctrl+S | Save over the original |
+| Ctrl+C / Ctrl+V | Copy the image / paste an image |
 | Ctrl+O | Open |
 | Ctrl+A | Select everything, in batch |
 | Delete | Move to the Recycle Bin, without asking |
@@ -260,7 +264,8 @@ nbp --version
 
 Formats: `jpg png webp avif gif tif bmp ico pdf tga qoi ppm`. Like the buttons,
 `--convert` and `--remove-bg` never replace a file. A folder means the images directly
-in it. Wildcards such as `*.jpg` aren't expanded on Windows; name the folder instead.
+in it. **Preserve metadata** in the app's menu counts here too. Wildcards such as
+`*.jpg` aren't expanded on Windows; name the folder instead.
 
 ## The background model
 
@@ -274,18 +279,16 @@ folder next to `nbp.exe` yourself.
 
 ## Known gaps
 
-- **Closing the window doesn't ask about unsaved edits.** They're gone. Save or export
-  first.
-- **Saving over a photo drops its metadata**: the date, the camera, the location. The
-  same goes for exports. Turned photos stay the right way up.
-- **Animations open as their first frame.** Saving over an animated GIF or WEBP keeps
-  only that frame, and saving over a TIFF with several pages keeps only the first.
-- Photos are edited in 8 bits per colour, and colour profiles aren't used or kept, so
+- **Exports leave the metadata behind** unless you tick **Preserve metadata**: the date,
+  the camera, the location and the colour profile. Save (Ctrl+S) always keeps them. Some
+  formats can't hold everything, and the app tells you what didn't fit. Turned photos
+  stay the right way up either way.
+- **Animations open as their first frame**, and a TIFF with several pages as its first
+  page. Save never replaces such a file: your edit goes into a new one next to it.
+- Photos are edited in 8 bits per colour, and colour profiles aren't used on screen, so
   wide-gamut photos can look a little different.
 - Ctrl+S on a format it can't write, such as HEIC or RAW, saves a PNG next to the
   original.
-- Ctrl+C and Ctrl+V don't work for images yet. Use the copy button at the bottom, and
-  **••• > Paste image**.
 - The exe needs the Visual C++ Redistributable, because ONNX Runtime does.
 - No build for Intel Macs, because ONNX Runtime doesn't publish one.
 - Neither the exe nor the Mac app is signed yet.

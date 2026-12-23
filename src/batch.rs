@@ -1,7 +1,7 @@
 //! Converting many files at once, from the app or from the command line /
 //! Explorer context menu. Never asks anything; never overwrites.
 
-use crate::{bg, formats::{self, OutFmt}};
+use crate::{bg, formats::{self, OutFmt}, save, settings::Settings};
 use anyhow::Result;
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
@@ -29,29 +29,38 @@ pub fn expand(inputs: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
-pub fn process(path: &Path, job: Job) -> Result<PathBuf> {
+/// `keep`: the copy gets the photo's metadata. Returns what of it couldn't be kept.
+pub fn process(path: &Path, job: Job, keep: bool) -> Result<Option<String>> {
     let img = formats::load(path)?;
     match job {
         Job::Convert(f) => {
             let out = formats::export_path(path, f);
-            formats::save(&img, &out, f).inspect_err(|_| formats::release(&out))?;
-            Ok(out)
+            save::export(&img, Some(path), &out, f, keep)
         }
         Job::RemoveBg => {
             let cut = bg::remove_background(&img, &|_| {})?;
             let dir = path.parent().unwrap_or(Path::new("."));
             let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let out = formats::unique_path(dir, &format!("{stem} (no background)"), "png");
-            formats::save(&cut, &out, OutFmt::Png).inspect_err(|_| formats::release(&out))?;
-            Ok(out)
+            save::export(&cut, Some(path), &out, OutFmt::Png, keep)
         }
     }
 }
 
-pub fn run(files: Vec<PathBuf>, job: Job, done: Arc<AtomicUsize>, failed: Arc<Mutex<Vec<String>>>) {
+/// `notes` collects what couldn't be kept of files that did convert.
+pub fn run(
+    files: Vec<PathBuf>,
+    job: Job,
+    keep: bool,
+    done: Arc<AtomicUsize>,
+    failed: Arc<Mutex<Vec<String>>>,
+    notes: Arc<Mutex<Vec<String>>>,
+) {
     let work = |p: &PathBuf| {
-        if let Err(e) = process(p, job) {
-            failed.lock().unwrap().push(format!("{}: {e}", formats::file_name(p)));
+        match process(p, job, keep) {
+            Ok(None) => {}
+            Ok(Some(n)) => notes.lock().unwrap().push(format!("{}: {n}", formats::file_name(p))),
+            Err(e) => failed.lock().unwrap().push(format!("{}: {e}", formats::file_name(p))),
         }
         done.fetch_add(1, Ordering::Relaxed);
     };
@@ -139,7 +148,12 @@ pub fn cli(args: &[String]) -> i32 {
     }
     let done = Arc::new(AtomicUsize::new(0));
     let failed = Arc::new(Mutex::new(Vec::new()));
-    run(files.clone(), job, done, failed.clone());
+    let notes = Arc::new(Mutex::new(Vec::new()));
+    let keep = Settings::new(&bg::data_dir()).preserve_metadata();
+    run(files.clone(), job, keep, done, failed.clone(), notes.clone());
+    for n in notes.lock().unwrap().iter() {
+        eprintln!("{n}");
+    }
     let failed = failed.lock().unwrap();
     for f in failed.iter() {
         eprintln!("failed: {f}");

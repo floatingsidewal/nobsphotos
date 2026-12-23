@@ -5,11 +5,14 @@
 use anyhow::{anyhow, bail, Context, Result};
 use image::{imageops::FilterType, GrayImage, Luma, RgbaImage};
 use ort::{session::Session, value::Tensor};
-use std::path::PathBuf;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 const MODEL_URL: &str = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx";
 const MODEL_FILE: &str = "isnet-general-use.onnx";
+/// The file rembg published in 2023 (its own MD5 for it is fc16ebd8b0c10d971d3513d564d01e29).
+const MODEL_SHA256: &str = "60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a";
 const SIDE: u32 = 1024;
 
 static SESSION: OnceLock<Mutex<Option<Session>>> = OnceLock::new();
@@ -32,28 +35,60 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
-fn find_model() -> Option<PathBuf> {
-    let mut c = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(d) = exe.parent() {
-            c.push(d.join("models").join(MODEL_FILE));
-            c.push(d.join(MODEL_FILE));
+fn sha256(path: &Path) -> std::io::Result<String> {
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0; 1 << 20];
+    loop {
+        match std::io::Read::read(&mut f, &mut buf)? {
+            0 => return Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect()),
+            n => h.update(&buf[..n]),
         }
     }
-    c.push(data_dir().join("models").join(MODEL_FILE));
-    c.into_iter().find(|p| p.is_file())
 }
 
-fn ensure_model(status: &dyn Fn(&str)) -> Result<PathBuf> {
-    if let Some(p) = find_model() {
-        return Ok(p);
+/// The model to load: a copy the user put next to the app, else the one in
+/// `data`, downloaded if it isn't there. Nothing is loaded unless it is exactly
+/// the file we know.
+fn ensure_model(
+    beside: &[PathBuf],
+    data: &Path,
+    want: &str,
+    download: &dyn Fn(&Path) -> Result<()>,
+    status: &dyn Fn(&str),
+) -> Result<PathBuf> {
+    if let Some(p) = beside.iter().find(|p| p.is_file()) {
+        // The user's own file: never delete it, and don't go online behind their back.
+        if sha256(p)? != want {
+            bail!("{} isn't the model this app uses. Replace it or remove it", p.display());
+        }
+        return Ok(p.clone());
+    }
+    let dest = data.join(MODEL_FILE);
+    if dest.is_file() {
+        if sha256(&dest)? == want {
+            return Ok(dest);
+        }
+        std::fs::remove_file(&dest).context("the background model is damaged and can't be replaced")?;
     }
     status("Downloading the background model (one time, about 170 MB)…");
-    let dir = data_dir().join("models");
-    std::fs::create_dir_all(&dir)?;
-    let part = dir.join(format!("{MODEL_FILE}.part"));
+    std::fs::create_dir_all(data)?;
+    let part = data.join(format!("{MODEL_FILE}.{}.part", std::process::id()));
+    let r = download(&part).and_then(|_| {
+        if sha256(&part)? != want {
+            bail!("the downloaded background model isn't the expected file, so it was deleted. Try again later");
+        }
+        Ok(std::fs::rename(&part, &dest)?)
+    });
+    if r.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    r.map(|_| dest)
+}
+
+fn download_model(part: &Path) -> Result<()> {
     let mut cmd = std::process::Command::new("curl");
-    cmd.args(["-L", "--fail", "--silent", "--show-error", "--retry", "2", "-o"]).arg(&part).arg(MODEL_URL);
+    cmd.args(["-L", "--fail", "--silent", "--show-error", "--retry", "2", "-o"]).arg(part).arg(MODEL_URL);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -61,16 +96,9 @@ fn ensure_model(status: &dyn Fn(&str)) -> Result<PathBuf> {
     }
     let out = cmd.output().context("could not run curl to download the model")?;
     if !out.status.success() {
-        let _ = std::fs::remove_file(&part);
         bail!("model download failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
-    if std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0) < 10_000_000 {
-        let _ = std::fs::remove_file(&part);
-        bail!("model download was incomplete");
-    }
-    let dest = dir.join(MODEL_FILE);
-    std::fs::rename(&part, &dest)?;
-    Ok(dest)
+    Ok(())
 }
 
 /// Load the model if needed (thread-safe; downloads on first use).
@@ -80,7 +108,12 @@ pub fn prepare(status: &dyn Fn(&str)) -> Result<()> {
     if cell.lock().unwrap().is_some() {
         return Ok(());
     }
-    let path = ensure_model(status)?;
+    let mut beside = Vec::new();
+    if let Some(d) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
+        beside.push(d.join("models").join(MODEL_FILE));
+        beside.push(d.join(MODEL_FILE));
+    }
+    let path = ensure_model(&beside, &data_dir().join("models"), MODEL_SHA256, &download_model, status)?;
     status("Loading the background model…");
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16);
     let env = match ENV.get() {
@@ -135,4 +168,60 @@ pub fn remove_background(img: &RgbaImage, status: &dyn Fn(&str)) -> Result<RgbaI
         p[3] = ((p[3] as u16 * m[0] as u16 + 127) / 255) as u8;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::Tmp;
+    use std::cell::Cell;
+
+    // SHA-256 of "the model"
+    fn want() -> String {
+        Sha256::digest(b"the model").iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn the_model_is_checked_and_downloaded_only_when_needed() {
+        let t = Tmp::new("model");
+        let data = t.0.join("models");
+        let file = data.join(MODEL_FILE);
+        let downloads = Cell::new(0);
+        let sends = |b: &'static [u8]| {
+            let n = &downloads;
+            move |p: &Path| -> Result<()> {
+                n.set(n.get() + 1);
+                Ok(std::fs::write(p, b)?)
+            }
+        };
+        let get = |beside: &[PathBuf], d: &dyn Fn(&Path) -> Result<()>| ensure_model(beside, &data, &want(), d, &|_| {});
+
+        let e = get(&[], &sends(b"something else")).unwrap_err().to_string();
+        assert!(e.contains("isn't the expected file"), "{e}");
+        assert_eq!(std::fs::read_dir(&data).unwrap().count(), 0, "a wrong download is deleted");
+
+        assert_eq!(get(&[], &sends(b"the model")).unwrap(), file);
+        assert_eq!(get(&[], &sends(b"the model")).unwrap(), file);
+        assert_eq!(downloads.get(), 2, "a good model is not downloaded again");
+
+        std::fs::write(&file, b"damaged").unwrap();
+        get(&[], &sends(b"the model")).unwrap();
+        assert_eq!((downloads.get(), std::fs::read(&file).unwrap()), (3, b"the model".to_vec()));
+
+        // The user's own copy: used if right, refused but kept if not, never a download.
+        let own = t.file("own.onnx", b"the model");
+        assert_eq!(get(std::slice::from_ref(&own), &sends(b"")).unwrap(), own);
+        std::fs::write(&own, b"another model").unwrap();
+        assert!(get(std::slice::from_ref(&own), &sends(b"")).unwrap_err().to_string().contains("own.onnx"));
+        assert!(own.exists() && downloads.get() == 3);
+    }
+
+    /// The pinned hash is that of the model already on this machine, if there is one.
+    #[test]
+    fn an_installed_model_passes_the_check() {
+        let p = data_dir().join("models").join(MODEL_FILE);
+        if p.is_file() {
+            assert_eq!(sha256(&p).unwrap(), MODEL_SHA256);
+        }
+    }
 }

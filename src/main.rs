@@ -10,7 +10,12 @@ mod formats;
 mod icons;
 #[cfg(target_os = "macos")]
 mod macopen;
+mod meta;
 mod register;
+mod save;
+mod settings;
+#[cfg(test)]
+mod tests;
 mod titlebar;
 #[cfg(windows)]
 mod wic;

@@ -4,7 +4,7 @@ use crate::batch::{self, Job};
 use crate::edit::{self, Adjust, Filter, Shape as DShape, TextStyle};
 use crate::formats::{self, OutFmt};
 use crate::icons::{self, Icon};
-use crate::{appicon, bg, register};
+use crate::{appicon, bg, register, save, settings::Settings};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, ColorImage, CornerRadius, FontFamily, FontId, Key, Layout, Margin,
     Modifiers, PointerButton, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, TextureFilter,
@@ -75,9 +75,18 @@ enum Tool {
 struct Doc {
     path: PathBuf,
     img: RgbaImage,
-    undo: Vec<RgbaImage>,
-    redo: Vec<RgbaImage>,
-    dirty: bool,
+    undo: Vec<(u64, RgbaImage)>,
+    redo: Vec<(u64, RgbaImage)>,
+    /// Every version of the picture has a number, so undoing back to what the
+    /// file holds counts as unchanged.
+    state: u64,
+    next: u64,
+    /// The version the file at `path` holds; a pasted picture has no file yet.
+    on_disk: Option<u64>,
+    /// Versions that exist somewhere else: exported, or pasted, marked up and copied.
+    kept: HashSet<u64>,
+    /// The version being saved right now.
+    saving: Option<u64>,
     bytes: u64,
     pasted: bool,
     alpha: bool,
@@ -86,25 +95,47 @@ struct Doc {
 impl Doc {
     fn new(path: PathBuf, img: RgbaImage, bytes: u64) -> Doc {
         let alpha = edit::has_alpha(&img);
-        Doc { path, img, undo: Vec::new(), redo: Vec::new(), dirty: false, bytes, pasted: false, alpha }
+        Doc {
+            path,
+            img,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            state: 0,
+            next: 1,
+            on_disk: Some(0),
+            kept: HashSet::new(),
+            saving: None,
+            bytes,
+            pasted: false,
+            alpha,
+        }
+    }
+    /// Does the picture differ from its file?
+    fn dirty(&self) -> bool {
+        self.on_disk != Some(self.state)
+    }
+    /// Would closing the window lose this version of the picture?
+    fn at_risk(&self) -> bool {
+        self.dirty() && !self.kept.contains(&self.state)
     }
     fn set(&mut self, img: RgbaImage) {
         let old = std::mem::replace(&mut self.img, img);
-        self.undo.push(old);
+        self.undo.push((self.state, old));
+        self.state = self.next;
+        self.next += 1;
         let per = self.img.as_raw().len().max(1);
         while self.undo.len() > 1 && (self.undo.len() > 40 || self.undo.len() * per > 1_500_000_000) {
             self.undo.remove(0);
         }
         self.redo.clear();
-        self.dirty = true;
         self.alpha = edit::has_alpha(&self.img);
     }
     fn undo(&mut self) -> bool {
         match self.undo.pop() {
-            Some(prev) => {
+            Some((id, prev)) => {
                 let cur = std::mem::replace(&mut self.img, prev);
-                self.redo.push(cur);
-                self.dirty = true;
+                self.redo.push((self.state, cur));
+                self.state = id;
                 self.alpha = edit::has_alpha(&self.img);
                 true
             }
@@ -113,15 +144,25 @@ impl Doc {
     }
     fn redo(&mut self) -> bool {
         match self.redo.pop() {
-            Some(next) => {
+            Some((id, next)) => {
                 let cur = std::mem::replace(&mut self.img, next);
-                self.undo.push(cur);
-                self.dirty = true;
+                self.undo.push((self.state, cur));
+                self.state = id;
                 self.alpha = edit::has_alpha(&self.img);
                 true
             }
             None => false,
         }
+    }
+}
+
+/// Does a file in this format still hold the work? Icons are shrunk, GIFs lose
+/// most colours, and some formats lose transparency.
+fn keeps_work(fmt: OutFmt, alpha: bool) -> bool {
+    match fmt {
+        OutFmt::Ico | OutFmt::Gif => false,
+        OutFmt::Jpg | OutFmt::Pdf | OutFmt::Ppm => !alpha,
+        _ => true,
     }
 }
 
@@ -155,6 +196,8 @@ struct BatchRun {
     total: usize,
     done: Arc<AtomicUsize>,
     failed: Arc<Mutex<Vec<String>>>,
+    /// Converted, but not with all of their metadata.
+    notes: Arc<Mutex<Vec<String>>>,
     finished: Arc<AtomicBool>,
     reported: bool,
 }
@@ -172,7 +215,11 @@ enum Msg {
     /// The thumbnail scrolled out of view before its turn came; ask again if it comes back.
     ThumbSkipped(PathBuf),
     BgDone(PathBuf, Result<RgbaImage, String>),
-    Saved(PathBuf, Result<PathBuf, String>, bool),
+    /// An export of this version of a photo; true if the file holds all of the work.
+    /// With the new file, and what of the metadata couldn't be kept.
+    Exported(PathBuf, u64, bool, Result<(PathBuf, Option<String>), String>),
+    /// A save (Ctrl+S) of this version of a photo.
+    Saved(PathBuf, u64, Result<save::Saved, String>),
 }
 
 /// Image-space ↔ screen-space transform for the current view.
@@ -194,6 +241,7 @@ pub struct App {
     ctx: egui::Context,
     tx: mpsc::Sender<Msg>,
     rx: mpsc::Receiver<Msg>,
+    settings: Settings,
 
     doc: Option<Doc>,
     loading: Option<PathBuf>,
@@ -252,7 +300,16 @@ pub struct App {
     bg_busy: Option<PathBuf>,
     bg_status: Arc<Mutex<String>>,
     saving: usize,
+    /// One thread, so that two saves of the same photo land in order.
+    save_pool: rayon::ThreadPool,
     toasts: Vec<Toast>,
+
+    /// The question about unsaved edits is on screen.
+    ask_close: bool,
+    /// Close once the running saves are done and nothing is left to lose.
+    close_when_saved: bool,
+    /// The user has decided: let the window go.
+    close_now: bool,
 
     show_strip: bool,
     show_info: bool,
@@ -417,6 +474,44 @@ fn shell_select(path: &str) -> bool {
     }
 }
 
+/// The system clipboard. Tests get a pretend one, never the user's.
+#[cfg(not(test))]
+mod clipboard {
+    use image::RgbaImage;
+
+    pub fn set(img: &RgbaImage) -> Result<(), arboard::Error> {
+        arboard::Clipboard::new()?.set_image(arboard::ImageData {
+            width: img.width() as usize,
+            height: img.height() as usize,
+            bytes: std::borrow::Cow::Borrowed(img.as_raw()),
+        })
+    }
+
+    pub fn get() -> Option<RgbaImage> {
+        let i = arboard::Clipboard::new().and_then(|mut c| c.get_image()).ok()?;
+        RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned())
+    }
+}
+#[cfg(test)]
+mod clipboard {
+    use image::RgbaImage;
+    use std::cell::RefCell;
+
+    thread_local!(pub static HELD: RefCell<Option<RgbaImage>> = const { RefCell::new(None) });
+
+    pub fn set(img: &RgbaImage) -> Result<(), String> {
+        HELD.with(|h| *h.borrow_mut() = Some(img.clone()));
+        Ok(())
+    }
+    pub fn get() -> Option<RgbaImage> {
+        HELD.with(|h| h.borrow().clone())
+    }
+}
+
+#[cfg(test)]
+#[path = "app_tests.rs"]
+mod app_tests;
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::explorer_path;
@@ -434,6 +529,9 @@ mod tests {
 }
 
 fn pictures_dir() -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join("nbp-test-pictures");
+    }
     let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_else(|_| ".".into());
     let p = PathBuf::from(home).join("Pictures");
     if p.is_dir() { p } else { std::env::temp_dir() }
@@ -593,8 +691,11 @@ fn slider(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInc
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, paths: Vec<PathBuf>) -> Self {
-        let ctx = cc.egui_ctx.clone();
         crate::titlebar::dark(cc);
+        Self::build(cc.egui_ctx.clone(), paths, Settings::new(&bg::data_dir()))
+    }
+
+    fn build(ctx: egui::Context, paths: Vec<PathBuf>, settings: Settings) -> Self {
         #[cfg(target_os = "macos")]
         crate::macopen::set_context(&ctx);
         setup_style(&ctx);
@@ -616,6 +717,7 @@ impl App {
             ctx,
             tx,
             rx,
+            settings,
             doc: None,
             loading: None,
             load_err: None,
@@ -668,7 +770,11 @@ impl App {
             bg_busy: None,
             bg_status: Arc::new(Mutex::new(String::new())),
             saving: 0,
+            save_pool: rayon::ThreadPoolBuilder::new().num_threads(1).build().expect("save thread"),
             toasts: Vec::new(),
+            ask_close: false,
+            close_when_saved: false,
+            close_now: false,
             show_strip: true,
             show_info: false,
             show_help: false,
@@ -690,7 +796,7 @@ impl App {
     fn update_title(&self) {
         let t = match (&self.batch, &self.doc) {
             (Some(b), _) => format!("Batch · {} files — NoBSPhotos", b.files.len()),
-            (None, Some(d)) => format!("{}{} — NoBSPhotos", if d.dirty { "• " } else { "" }, formats::file_name(&d.path)),
+            (None, Some(d)) => format!("{}{} — NoBSPhotos", if d.dirty() { "• " } else { "" }, formats::file_name(&d.path)),
             _ => "NoBSPhotos".into(),
         };
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Title(t));
@@ -758,7 +864,7 @@ impl App {
         let i = i.min(self.folder.len() - 1);
         self.leave_tool();
         if let Some(d) = self.doc.take() {
-            if d.dirty {
+            if d.dirty() || !d.redo.is_empty() {
                 self.edited.insert(d.path.clone(), d);
             } else {
                 self.stash(d.path, d.img, d.bytes);
@@ -885,43 +991,241 @@ impl App {
                         Err(e) => self.toast(format!("Background removal failed: {e}"), None, true),
                     }
                 }
-                Msg::Saved(src, r, overwrite) => {
+                Msg::Exported(src, state, whole, r) => {
                     self.saving = self.saving.saturating_sub(1);
                     match r {
-                        Ok(out) => {
-                            if overwrite {
-                                if let Some(d) = self.doc.as_mut().filter(|d| d.path == src) {
-                                    d.dirty = false;
-                                    d.bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(d.bytes);
-                                }
-                                self.thumbs.remove(&out);
-                                self.thumb_req.remove(&out);
-                                self.update_title();
+                        Ok((out, note)) => {
+                            if let Some(d) = self.doc_mut(&src).filter(|_| whole) {
+                                d.kept.insert(state);
                             }
-                            let same_dir = self.folder.first().and_then(|f| f.parent()) == out.parent();
-                            if same_dir && !self.folder.contains(&out) {
-                                let cur = self.folder.get(self.idx).cloned();
-                                self.folder.push(out.clone());
-                                self.folder = {
-                                    let dir = out.parent().unwrap().to_path_buf();
-                                    let mut l = formats::list_images(&dir);
-                                    for f in &self.folder {
-                                        if !l.contains(f) {
-                                            l.push(f.clone());
-                                        }
-                                    }
-                                    l
-                                };
-                                if let Some(c) = cur {
-                                    self.idx = self.folder.iter().position(|p| *p == c).unwrap_or(0);
-                                }
-                            }
-                            self.toast(format!("Saved {}", formats::file_name(&out)), Some(out), false);
+                            self.add_to_folder(&out);
+                            self.saved_toast(out, note);
                         }
-                        Err(e) => self.toast(format!("Couldn't save: {e}"), None, true),
+                        Err(e) => {
+                            self.close_when_saved = false;
+                            self.toast(format!("Couldn't save: {e}"), None, true);
+                        }
+                    }
+                }
+                Msg::Saved(src, state, r) => {
+                    self.saving = self.saving.saturating_sub(1);
+                    if let Some(d) = self.doc_mut(&src) {
+                        d.saving = None;
+                    }
+                    match r {
+                        Ok(s) => self.saved(&src, state, s),
+                        Err(e) => {
+                            self.close_when_saved = false;
+                            let name = formats::file_name(&src);
+                            self.toast(format!("Couldn't save {name}: {e}. Your edits are still here."), None, true);
+                        }
                     }
                 }
             }
+        }
+    }
+
+    /// The open photo or one with edits waiting, by path.
+    fn doc_mut(&mut self, path: &Path) -> Option<&mut Doc> {
+        match &mut self.doc {
+            Some(d) if d.path == path => Some(d),
+            _ => self.edited.get_mut(path),
+        }
+    }
+
+    /// A save has finished. If it went to a new file, that file is what we are
+    /// editing from now on, as with Save As anywhere else.
+    fn saved(&mut self, src: &Path, state: u64, s: save::Saved) {
+        let out = s.path;
+        let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        if let Some(d) = self.doc_mut(src) {
+            d.on_disk = Some(state);
+            d.bytes = bytes;
+            d.pasted = false;
+            d.path = out.clone();
+        }
+        if out != src {
+            if let Some(d) = self.edited.remove(src) {
+                self.edited.insert(out.clone(), d);
+            }
+            // A pasted picture's place in the strip was only a name so far.
+            if !src.exists() {
+                self.folder.iter_mut().filter(|p| *p == src).for_each(|p| *p = out.clone());
+            }
+        }
+        self.prefetch.retain(|(p, ..)| *p != out);
+        self.thumbs.remove(&out);
+        self.thumb_req.remove(&out);
+        self.add_to_folder(&out);
+        if let Some(i) = self.doc.as_ref().and_then(|d| self.folder.iter().position(|p| *p == d.path)) {
+            self.idx = i;
+        }
+        self.strip_scroll = true;
+        self.update_title();
+        self.saved_toast(out, s.note);
+    }
+
+    fn saved_toast(&mut self, out: PathBuf, note: Option<String>) {
+        let name = formats::file_name(&out);
+        match note {
+            Some(n) => {
+                // Don't let the window close over something the user should read.
+                self.close_when_saved = false;
+                self.toast(format!("Saved {name}. {n}."), Some(out), false);
+                if let Some(t) = self.toasts.last_mut() {
+                    t.until += 6.0;
+                }
+            }
+            None => self.toast(format!("Saved {name}"), Some(out), false),
+        }
+    }
+
+    /// Show a new file in the strip if it landed in the open folder.
+    fn add_to_folder(&mut self, out: &Path) {
+        let same_dir = self.folder.first().and_then(|f| f.parent()) == out.parent();
+        if !same_dir || self.folder.iter().any(|p| p == out) {
+            return;
+        }
+        let cur = self.folder.get(self.idx).cloned();
+        self.folder.push(out.to_path_buf());
+        let mut l = formats::list_images(out.parent().unwrap_or(Path::new(".")));
+        for f in &self.folder {
+            if !l.contains(f) {
+                l.push(f.clone());
+            }
+        }
+        self.folder = l;
+        if let Some(c) = cur {
+            self.idx = self.folder.iter().position(|p| *p == c).unwrap_or(0);
+        }
+    }
+
+    // ------------------------------------------------------------ closing
+
+    /// Text being typed or sliders moved, but not applied yet.
+    fn tool_pending(&self) -> bool {
+        match self.tool {
+            Tool::Text => self.textbox.as_ref().is_some_and(|t| !t.text.trim().is_empty()),
+            Tool::Adjust => !self.adjust.is_identity(),
+            _ => false,
+        }
+    }
+
+    /// Every photo whose edits closing the window would lose, the open one first.
+    fn unsaved(&self) -> Vec<&Doc> {
+        let mut rest: Vec<&Doc> = self.edited.values().filter(|d| d.at_risk()).collect();
+        rest.sort_by(|a, b| a.path.cmp(&b.path));
+        let pending = self.tool_pending();
+        self.doc.iter().filter(|d| d.at_risk() || pending).chain(rest).collect()
+    }
+
+    /// The title bar's X, Alt+F4, the taskbar and our own Close all arrive here.
+    fn check_close(&mut self, ctx: &egui::Context) {
+        if self.close_when_saved && self.saving == 0 {
+            self.close_when_saved = false;
+            if self.unsaved().is_empty() {
+                self.close_now = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx.request_repaint();
+            } else {
+                self.ask_close = true;
+            }
+        }
+        // The screenshot hook closes the window itself, edits or not.
+        let snapshot = std::env::var_os("NBP_SNAPSHOT").is_some();
+        if !ctx.input(|i| i.viewport().close_requested()) || self.close_now || snapshot {
+            return;
+        }
+        let saving = |d: &&Doc| d.saving == Some(d.state) && !(self.tool_pending() && self.doc.as_ref().is_some_and(|c| c.path == d.path));
+        if !self.unsaved().iter().all(saving) {
+            self.ask_close = true;
+            self.close_when_saved = false;
+            // Closed from the taskbar while minimized: the question must be seen.
+            if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        } else if self.saving > 0 {
+            self.close_when_saved = true; // a save is still being written
+        } else {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        ctx.request_repaint();
+    }
+
+    fn close_ui(&mut self) {
+        if !self.ask_close {
+            return;
+        }
+        let unsaved = self.unsaved();
+        if unsaved.is_empty() {
+            self.ask_close = false;
+            return;
+        }
+        let n = unsaved.len();
+        let title = if n == 1 {
+            format!("{} has unsaved edits", formats::file_name(&unsaved[0].path))
+        } else {
+            format!("{n} photos have unsaved edits")
+        };
+        let line = |d: &Doc| {
+            let name = formats::file_name(&d.path);
+            if d.pasted {
+                format!("{name}: will be saved in your Pictures folder")
+            } else if OutFmt::from_path(&d.path).is_none() {
+                format!("{name}: will be saved as a PNG next to it")
+            } else {
+                name
+            }
+        };
+        const SHOWN: usize = 8;
+        let mut lines: Vec<String> = unsaved.iter().take(SHOWN).map(|d| line(d)).collect();
+        if n > SHOWN {
+            lines.push(format!("and {} more", n - SHOWN));
+        }
+        if n == 1 && lines[0] == formats::file_name(&unsaved[0].path) {
+            lines.clear(); // the title says it all
+        }
+        let over = unsaved.iter().any(|d| !d.pasted && OutFmt::from_path(&d.path).is_some());
+        let paths: Vec<PathBuf> = unsaved.iter().map(|d| d.path.clone()).collect();
+        let (mut save, mut lose, mut cancel) = (false, false, false);
+        egui::Modal::new(egui::Id::NULL.with("ask-close"))
+            .frame(egui::Frame::new().fill(SURF).stroke(Stroke::new(1.0, LINE)).corner_radius(14).inner_margin(Margin::same(20)))
+            .show(&self.ctx, |ui| {
+                ui.set_max_width(460.0);
+                ui.add(egui::Label::new(RichText::new(title).font(bold(16.0))).wrap());
+                for l in lines {
+                    ui.add(egui::Label::new(RichText::new(l).color(DIM)).truncate());
+                }
+                if over {
+                    let what = if n == 1 { "Saving writes over the original." } else { "Saving writes over the originals." };
+                    ui.label(RichText::new(what).color(DIM).small());
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    save = primary_button(ui, "Save and close", true).clicked();
+                    lose = ui
+                        .add(egui::Button::new(RichText::new("Close, lose edits").color(DANGER)).min_size(vec2(0.0, 34.0)))
+                        .clicked();
+                    cancel = ui.add(egui::Button::new("Cancel").min_size(vec2(0.0, 34.0))).clicked();
+                });
+            });
+        if save {
+            self.ask_close = false;
+            self.close_when_saved = true;
+            self.leave_tool();
+            for p in paths {
+                self.save_doc(&p);
+            }
+            self.ctx.request_repaint();
+        } else if lose {
+            self.ask_close = false;
+            self.close_now = true;
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.ctx.request_repaint();
+        } else if cancel {
+            self.ask_close = false;
         }
     }
 
@@ -1126,85 +1430,89 @@ impl App {
 
     // ------------------------------------------------------------ files
 
-    fn save_job(&mut self, out: PathBuf, fmt: OutFmt, overwrite: bool) {
-        self.leave_tool();
-        let Some(d) = &self.doc else { return };
-        let img = d.img.clone();
-        let src = d.path.clone();
-        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
-        self.saving += 1;
-        thread::spawn(move || {
-            let r = formats::save(&img, &out, fmt).map(|_| out.clone()).map_err(|e| e.to_string());
-            if r.is_err() && !overwrite {
-                formats::release(&out);
-            }
-            let _ = tx.send(Msg::Saved(src, r, overwrite));
-            ctx.request_repaint();
-        });
-    }
-
     /// Ctrl+S: write back over the original (PNG next to it if that format can't be written).
     fn save_over(&mut self) {
         self.leave_tool();
-        let Some(d) = &self.doc else { return };
-        match OutFmt::from_path(&d.path).filter(|_| !d.pasted) {
-            Some(f) => {
-                let p = d.path.clone();
-                self.save_job(p, f, true)
-            }
-            None => self.export(OutFmt::Png),
+        if let Some(p) = self.doc.as_ref().map(|d| d.path.clone()) {
+            self.save_doc(&p);
         }
+    }
+
+    fn save_doc(&mut self, path: &Path) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let Some(d) = self.doc_mut(path).filter(|d| d.saving != Some(d.state)) else { return };
+        let (img, src, state, pasted) = (d.img.clone(), d.path.clone(), d.state, d.pasted);
+        d.saving = Some(state);
+        self.saving += 1;
+        self.save_pool.spawn_fifo(move || {
+            let r = if pasted { save::save_new(&img, &src) } else { save::save_over(&img, &src) };
+            let _ = tx.send(Msg::Saved(src, state, r.map_err(|e| format!("{e:#}"))));
+            ctx.request_repaint();
+        });
     }
 
     fn export(&mut self, fmt: OutFmt) {
         self.leave_tool();
         let Some(d) = &self.doc else { return };
         let out = formats::export_path(&d.path, fmt);
-        self.save_job(out, fmt, false);
+        let (img, src, state, whole) = (d.img.clone(), d.path.clone(), d.state, keeps_work(fmt, d.alpha));
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let (keep, pasted) = (self.settings.preserve_metadata(), d.pasted);
+        self.saving += 1;
+        thread::spawn(move || {
+            let r = save::export(&img, (!pasted).then_some(src.as_path()), &out, fmt, keep).map(|note| (out, note)).map_err(|e| e.to_string());
+            let _ = tx.send(Msg::Exported(src, state, whole, r));
+            ctx.request_repaint();
+        });
     }
 
     fn copy(&mut self) {
         self.commit_text();
-        let Some(d) = &self.doc else { return };
-        let r = arboard::Clipboard::new().and_then(|mut c| {
-            c.set_image(arboard::ImageData {
-                width: d.img.width() as usize,
-                height: d.img.height() as usize,
-                bytes: std::borrow::Cow::Borrowed(d.img.as_raw()),
-            })
-        });
-        match r {
-            Ok(_) => self.toast("Copied to clipboard", None, false),
+        let Some(d) = &mut self.doc else { return };
+        match clipboard::set(&d.img) {
+            Ok(_) => {
+                if d.pasted {
+                    d.kept.insert(d.state); // paste, mark up, copy: the work is delivered
+                }
+                self.toast("Copied to clipboard", None, false)
+            }
             Err(e) => self.toast(format!("Couldn't copy: {e}"), None, true),
         }
     }
 
     fn paste(&mut self) {
-        let img = arboard::Clipboard::new().and_then(|mut c| c.get_image());
-        match img {
-            Ok(i) => {
-                let Some(img) = RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()) else { return };
-                self.leave_tool();
-                if let Some(d) = self.doc.take() {
-                    if d.dirty {
-                        self.edited.insert(d.path.clone(), d);
-                    }
-                }
-                self.batch = None;
-                let path = pictures_dir().join("Pasted image.png");
-                let mut d = Doc::new(path.clone(), img, 0);
-                d.pasted = true;
-                d.dirty = true;
-                self.doc = Some(d);
-                self.folder = vec![path];
-                self.idx = 0;
-                self.fit = true;
-                self.tex_dirty = true;
-                self.update_title();
-                self.toast("Pasted. Exports go to your Pictures folder.", None, false);
-            }
-            Err(_) => self.toast("No image on the clipboard", None, true),
+        let Some(img) = clipboard::get() else {
+            self.toast("No image on the clipboard", None, true);
+            return;
+        };
+        self.leave_tool();
+        if let Some(d) = self.doc.take()
+            && d.dirty()
+        {
+            self.edited.insert(d.path.clone(), d);
         }
+        self.batch = None;
+        // Earlier pastes stay, each under its own name.
+        let mut strip: Vec<PathBuf> = self.edited.values().filter(|d| d.pasted).map(|d| d.path.clone()).collect();
+        strip.sort();
+        let dir = pictures_dir();
+        let path = (1..)
+            .map(|i| dir.join(if i == 1 { "Pasted image.png".into() } else { format!("Pasted image {i}.png") }))
+            .find(|p| !self.edited.contains_key(p))
+            .unwrap();
+        strip.push(path.clone());
+        let mut d = Doc::new(path, img, 0);
+        d.pasted = true;
+        d.on_disk = None;
+        self.doc = Some(d);
+        self.idx = strip.len() - 1;
+        self.folder = strip;
+        self.loading = None;
+        self.load_err = None;
+        self.fit = true;
+        self.tex_dirty = true;
+        self.update_title();
+        self.toast("Pasted. Exports go to your Pictures folder.", None, false);
     }
 
     fn delete_current(&mut self) {
@@ -1284,12 +1592,14 @@ impl App {
             total: files.len(),
             done: Arc::new(AtomicUsize::new(0)),
             failed: Arc::new(Mutex::new(Vec::new())),
+            notes: Arc::new(Mutex::new(Vec::new())),
             finished: Arc::new(AtomicBool::new(false)),
             reported: false,
         };
-        let (d, f, fin) = (run.done.clone(), run.failed.clone(), run.finished.clone());
+        let (d, f, n, fin) = (run.done.clone(), run.failed.clone(), run.notes.clone(), run.finished.clone());
+        let keep = self.settings.preserve_metadata();
         thread::spawn(move || {
-            batch::run(files, job, d, f);
+            batch::run(files, job, keep, d, f, n);
             fin.store(true, Ordering::Relaxed);
             ctx.request_repaint();
         });
@@ -1305,8 +1615,14 @@ impl App {
                     let failed = r.failed.lock().unwrap();
                     let ok = r.total - failed.len();
                     let first = b.files.first().cloned();
+                    let notes = r.notes.lock().unwrap();
                     msg = Some(if failed.is_empty() {
-                        (format!("Done: {ok} file{} saved next to the originals", if ok == 1 { "" } else { "s" }), first, false)
+                        let note = match notes.first() {
+                            Some(n) if notes.len() == 1 => format!(". {n}"),
+                            Some(n) => format!(". {} files couldn't keep all of their metadata, such as {n}", notes.len()),
+                            None => String::new(),
+                        };
+                        (format!("Done: {ok} file{} saved next to the originals{note}", if ok == 1 { "" } else { "s" }), first, false)
                     } else {
                         (format!("{ok} done, {} failed: {}", failed.len(), failed.iter().take(2).cloned().collect::<Vec<_>>().join("; ")), first, true)
                     });
@@ -1338,6 +1654,12 @@ impl App {
     fn shortcuts(&mut self) {
         let ctx = self.ctx.clone();
         let k = |m: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(m, key));
+        if self.ask_close {
+            if k(Modifiers::NONE, Key::Escape) {
+                self.ask_close = false;
+            }
+            return;
+        }
         let typing = ctx.egui_wants_keyboard_input();
         if k(Modifiers::COMMAND, Key::O) {
             self.open_dialog();
@@ -1348,7 +1670,15 @@ impl App {
             }
             return;
         }
-        if k(Modifiers::COMMAND, Key::V) {
+        // egui turns Ctrl+C and Ctrl+V into these events; the keys never arrive.
+        let (copy, paste) = ctx.input(|i| {
+            let has = |f: fn(&egui::Event) -> bool| i.events.iter().any(f);
+            (
+                has(|e| matches!(e, egui::Event::Copy)),
+                has(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))),
+            )
+        });
+        if paste {
             self.paste();
         }
         if k(Modifiers::NONE, Key::F11) || (k(Modifiers::NONE, Key::F) && self.batch.is_none()) {
@@ -1377,7 +1707,8 @@ impl App {
         if k(Modifiers::COMMAND, Key::S) {
             self.save_over();
         }
-        if k(Modifiers::COMMAND, Key::C) {
+        // Text selected in a panel wins: egui copies that itself.
+        if copy && !ctx.plugin::<egui::text_selection::LabelSelectionState>().lock().has_selection() {
             self.copy();
         }
         if k(Modifiers::COMMAND, Key::R) {
@@ -1518,7 +1849,7 @@ impl App {
                 (None, Some(d)) => formats::file_name(&d.path),
                 _ => "NoBSPhotos".into(),
             };
-            let dirty = self.batch.is_none() && self.doc.as_ref().map(|d| d.dirty).unwrap_or(false);
+            let dirty = self.batch.is_none() && self.doc.as_ref().map(|d| d.dirty()).unwrap_or(false);
             ui.add(egui::Label::new(RichText::new(title).font(bold(14.5))).truncate()).on_hover_text("Ctrl+S saves over the original");
             if dirty {
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
@@ -1610,6 +1941,14 @@ impl App {
             if ui.button("Paste image   Ctrl+V").clicked() {
                 ui.close();
                 self.paste();
+            }
+            ui.separator();
+            let mut keep = self.settings.preserve_metadata();
+            let tip = "Exports and conversions keep the photo's date, camera, location and colour profile. Off: they carry the picture only. Save always keeps them.";
+            if ui.checkbox(&mut keep, "Preserve metadata").on_hover_text(tip).changed()
+                && let Err(e) = self.settings.set_preserve_metadata(keep)
+            {
+                self.toast(format!("Couldn't change the setting: {e:#}"), None, true);
             }
             ui.separator();
             let reg = if cfg!(windows) { "Register locally (default app + Explorer menu)" } else { "Register locally (default app)" };
@@ -1736,7 +2075,7 @@ impl App {
         let scroll = std::mem::take(&mut self.strip_scroll);
         {
             let (folder, thumbs, edited, idx) = (&self.folder, &self.thumbs, &self.edited, self.idx);
-            let cur_dirty = self.doc.as_ref().map(|d| d.dirty).unwrap_or(false);
+            let cur_dirty = self.doc.as_ref().map(|d| d.dirty()).unwrap_or(false);
             egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -1762,7 +2101,7 @@ impl App {
                             } else {
                                 painter.rect_filled(rect, CornerRadius::same(8), Color32::from_black_alpha(70));
                             }
-                            if edited.contains_key(p) || (cur && cur_dirty) {
+                            if edited.get(p).is_some_and(|d| d.dirty()) || (cur && cur_dirty) {
                                 painter.circle_filled(rect.right_top() + vec2(-9.0, 9.0), 4.0, ACCENT);
                             }
                         }
@@ -2075,7 +2414,7 @@ impl App {
             ("File", if d.bytes > 0 { human_bytes(d.bytes) } else { "not saved".into() }),
             ("Type", formats::ext_of(&d.path).to_uppercase()),
             ("Transparency", if d.alpha { "yes".into() } else { "no".into() }),
-            ("Edits", if d.dirty { format!("{} unsaved", d.undo.len()) } else { "none".into() }),
+            ("Edits", if d.dirty() { format!("{} unsaved", d.undo.len()) } else { "none".into() }),
         ];
         for (k, v) in rows {
             ui.label(RichText::new(k).color(DIM).small());
@@ -2767,12 +3106,17 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Runs before `ui`, and also while the window is minimized, when `ui` doesn't.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll();
+        self.check_close(ctx);
+    }
+
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
         let _ = ctx;
         let seen = std::mem::take(&mut self.thumb_seen);
         self.thumb_want.lock().unwrap().retain(|p| seen.contains(p));
-        self.poll();
         self.handle_drops();
         self.shortcuts();
         if self.adj_dirty && self.tool == Tool::Adjust {
@@ -2817,6 +3161,7 @@ impl eframe::App for App {
         });
         self.toasts_ui();
         self.help_ui();
+        self.close_ui();
         self.self_snapshot(ctx);
     }
 }
